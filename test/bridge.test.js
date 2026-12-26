@@ -3,7 +3,13 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { createBridge, resolveToken, isAuthorized } = require("../app/bridge");
+const {
+  createBridge,
+  resolveToken,
+  isAuthorized,
+  waitForProgram,
+} = require("../app/bridge");
+const { Guard } = require("../app/controls/guard");
 
 async function request(port, method, route, { token, body, rawBody } = {}) {
   const headers = {};
@@ -194,7 +200,123 @@ test("bridge enforces auth, health, async/wait run, 400/409, and stop", async ()
       kind: "stopped",
       text: "Stopped",
     });
+
+    // Bridge propagates optional pause reason tag on notice outcomes.
+    const reasonPromise = request(port, "POST", "/run", {
+      token: "test-bridge-token",
+      body: { prompt: "open Discord", wait: true },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    busy = false;
+    bridge.notifyEnd(
+      "notice",
+      { title: "Paused", text: "The target changed. Ask again." },
+      "app_not_front",
+    );
+    const reasonRes = await reasonPromise;
+    assert.equal(reasonRes.status, 200);
+    assert.equal(reasonRes.json.ok, false);
+    assert.equal(reasonRes.json.reason, "app_not_front");
   } finally {
     await bridge.close();
   }
+});
+
+test("waitForProgram polls until app is frontmost and still aborts on user takeover", async () => {
+  const noDelay = async () => {};
+  let polls = 0;
+  const ok = await waitForProgram(() => ++polls >= 4, {
+    delay: noDelay,
+    maxAttempts: 10,
+  });
+  assert.equal(ok, true);
+  assert.equal(polls, 4);
+
+  const timedOut = await waitForProgram(() => false, {
+    delay: noDelay,
+    maxAttempts: 3,
+  });
+  assert.equal(timedOut, false);
+
+  await assert.rejects(
+    waitForProgram(() => false, {
+      delay: noDelay,
+      maxAttempts: 5,
+      check: async () => {
+        throw Error("Paused · You took control");
+      },
+    }),
+    /You took control/,
+  );
+});
+
+test("Guard recovers from untouched AX mismatch via lookAgain but stops on approval or window change", async () => {
+  let focusedWindow = {
+    window: "discord:1",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+    clicks: 0,
+    strokes: 0,
+  };
+  let matchesResult = false;
+  const guard = new Guard({
+    bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    access: {
+      run: async (method) => {
+        if (method === "matches") return matchesResult;
+        if (method === "focus") return focusedWindow;
+        return null;
+      },
+      focus: async () => focusedWindow,
+      close: () => {},
+    },
+    read: async () => "frame-1",
+    approve: async () => ({ clicks: 0, strokes: 0 }),
+    patchMatches: () => true,
+    delay: async () => {},
+    reviewMode: () => "never",
+    clicks: () => 0,
+    strokes: () => 0,
+  });
+
+  const step = { action: "click", x: 100, y: 200 };
+  const target = {
+    window: "discord:1",
+    control: { id: "c1", x: 90, y: 190, width: 20, height: 20 },
+  };
+  guard.observation = {
+    frame: "frame-1",
+    map: null,
+    focus: Promise.resolve(focusedWindow),
+    at: 0,
+  };
+  guard.capture = {
+    observation: guard.observation,
+    goal: { step, item: { target } },
+  };
+
+  // Untouched AX mismatch produces redrawn with ax_mismatch reason and lookAgain recovers.
+  const err1 = await guard
+    .recheck({ frame: "frame-1", target }, step)
+    .catch((e) => e);
+  assert.equal(err1.reason, "ax_mismatch");
+  assert.ok(err1.redrawn);
+  const recovery = await guard.lookAgain(err1, []);
+  assert.match(recovery, /screen changed before the next step/i);
+
+  // If the user switched windows, lookAgain refuses to recover.
+  const err2 = await guard
+    .recheck({ frame: "frame-1", target }, step)
+    .catch((e) => e);
+  focusedWindow = { ...focusedWindow, window: "safari:2" };
+  assert.equal(await guard.lookAgain(err2, []), null);
+
+  // If human approval was answered, AX mismatch is a hard stale stop (no lookAgain).
+  focusedWindow = { ...focusedWindow, window: "discord:1" };
+  guard.answered = true;
+  const err3 = await guard
+    .recheck({ frame: "frame-1", target }, step)
+    .catch((e) => e);
+  assert.equal(err3.reason, "ax_mismatch");
+  assert.equal(err3.redrawn, undefined);
+  assert.equal(await guard.lookAgain(err3, []), null);
 });

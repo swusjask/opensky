@@ -124,16 +124,47 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
-function formatOutcome(kind, data) {
+function formatOutcome(kind, data, reason) {
   const ok = kind === "done" || kind === "reply" || kind === "note";
+  const extra = reason ? { reason } : {};
   if (typeof data === "string") {
-    return { ok, kind, text: data };
+    return { ok, kind, text: data, ...extra };
   }
   if (data && typeof data === "object") {
     const text = [data.title, data.text].filter(Boolean).join(": ");
-    return { ok, kind, text, notice: data };
+    return { ok, kind, text, notice: data, ...extra };
   }
-  return { ok, kind, text: "" };
+  return { ok, kind, text: "", ...extra };
+}
+
+async function waitForProgram(
+  atApp,
+  {
+    signal,
+    delay,
+    check,
+    initialDelayMs = 220,
+    maxAttempts = 20,
+    intervalMs = 100,
+    settleMs = 60,
+  } = {},
+) {
+  await delay(initialDelayMs);
+  signal?.throwIfAborted();
+  if (!atApp) return false;
+  if (atApp()) return true;
+  for (let i = 0; i < maxAttempts; i++) {
+    if (check) await check();
+    signal?.throwIfAborted();
+    if (atApp()) {
+      if (settleMs > 0) await delay(settleMs);
+      signal?.throwIfAborted();
+      return true;
+    }
+    await delay(intervalMs);
+    signal?.throwIfAborted();
+  }
+  return Boolean(atApp());
 }
 
 function createBridge({
@@ -180,8 +211,8 @@ function createBridge({
     current.resolve({ statusCode, payload });
   }
 
-  function notifyEnd(kind, data) {
-    settlePending(200, formatOutcome(kind, data));
+  function notifyEnd(kind, data, reason) {
+    settlePending(200, formatOutcome(kind, data, reason));
   }
 
   function notifyStop(reason = "Stopped") {
@@ -338,5 +369,6 @@ module.exports = {
   defaultTokenPath,
   resolveToken,
   isAuthorized,
+  waitForProgram,
   createBridge,
 };

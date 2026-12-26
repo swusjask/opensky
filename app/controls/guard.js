@@ -92,16 +92,26 @@ function repeats(attempt, retry) {
   );
 }
 const asClick = ({ x, y }) => ({ action: "click", x, y });
-const stale = () => {
-  throw Error("Paused · The target changed. Ask again.");
+const stale = (reason) => {
+  const error = Error("Paused · The target changed. Ask again.");
+  throw reason ? Object.assign(error, { reason }) : error;
 };
 // The same window or control, but its picture changed before anything was sent.
 // `area` is what had to look the same for keys, and `lively` means that the place
 // never stands still. With `pressed`, only a key of theirs was in the way. See
 // lookAgain.
-const redrawn = (step, area = null, lively = false, pressed = false) => {
+const redrawn = (
+  step,
+  area = null,
+  lively = false,
+  pressed = false,
+  reason = "patch_mismatch",
+) => {
   const error = Error("Paused · The target changed. Ask again.");
-  throw Object.assign(error, { redrawn: { step, area, lively, pressed } });
+  throw Object.assign(error, {
+    redrawn: { step, area, lively, pressed },
+    reason,
+  });
 };
 const needsFocus =
   "Paused · Click the window on the shared screen, then carry on.";
@@ -1131,7 +1141,6 @@ class Guard {
       this.looks >= 2 ||
       // Someone allowed exactly what they saw.
       this.answered ||
-      capture?.goal ||
       this.scope?.active
     )
       return null;
@@ -1259,7 +1268,10 @@ class Guard {
       const at = await this.focused();
       signal.throwIfAborted();
       if (at?.window !== target.window) stale();
-    } else if (target && same !== true) stale();
+    } else if (target && same !== true) {
+      if (!this.answered) redrawn(step, area, false, false, "ax_mismatch");
+      stale("ax_mismatch");
+    }
     const now = await this.read();
     signal.throwIfAborted();
     if (
@@ -1279,7 +1291,14 @@ class Guard {
           fine = await this.lively(before, step, again);
           if (fine !== false) break;
         }
-        if (!fine) redrawn(step, null, !!before.place?.movement);
+        if (!fine)
+          redrawn(
+            step,
+            null,
+            !!before.place?.movement,
+            false,
+            "patch_mismatch",
+          );
       }
     }
     if (before.focus) {

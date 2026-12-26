@@ -132,7 +132,7 @@ const {
   pictureLag,
   wheelRest,
 } = require("./pointer");
-const { createBridge } = require("./bridge");
+const { createBridge, waitForProgram } = require("./bridge");
 const { createBrowser } = require("./browser");
 const {
   browserCommand,
@@ -251,6 +251,7 @@ const mac = process.platform === "darwin";
 const windows = process.platform === "win32";
 let bar,
   bridge,
+  lastStopReason = null,
   overlay,
   presence,
   setup,
@@ -323,7 +324,8 @@ function end(kind, data) {
   });
   // The practice in setup moves on when a request has worked.
   setup?.ended(kind);
-  bridge?.notifyEnd(kind, data);
+  bridge?.notifyEnd(kind, data, lastStopReason);
+  lastStopReason = null;
 }
 // Messages reach us translated. Keep the original to tell what went wrong.
 const originals = new Map();
@@ -1920,7 +1922,8 @@ function cancel({ keepWarm = true } = {}) {
   ui("cancel");
   if (!numbers.active) clearOverlay();
 }
-function stop(message = "") {
+function stop(message = "", reason = null) {
+  lastStopReason = reason || null;
   const blocked = message && guard.blocked && guard.reason;
   windowOnly.clear();
   candidate = undefined;
@@ -2534,7 +2537,10 @@ async function keyboardTarget(signal, check, expected) {
   else if (driver.keyboardTarget) target = await driver.keyboardTarget(signal);
   else return null;
   signal.throwIfAborted();
-  if (!target) throw Error("Paused · The target changed. Ask again.");
+  if (!target)
+    throw Object.assign(Error("Paused · The target changed. Ask again."), {
+      reason: "keyboard_target",
+    });
   return target;
 }
 // Choosing a screen or pausing ends the previous Windows reader. A picture
@@ -2759,12 +2765,17 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     // A redraw or wait after typing must not hand the next key to a new
     // X11 window. A click, launch or key can intentionally change focus.
     if (typedIn && target && target !== typedIn)
-      throw Error("Paused · The target changed. Ask again.");
+      throw Object.assign(Error("Paused · The target changed. Ask again."), {
+        reason: "typed_window_changed",
+      });
     if (a.includes("click") || a === "open" || a === "press") typedIn = null;
     // A wait or a workflow lookup can separate the launch from the first
     // input. Check the app again once that input has its own target.
     if (physical && atApp) {
-      if (!atApp()) throw Error("Paused · The target changed. Ask again.");
+      if (!atApp())
+        throw Object.assign(Error("Paused · The target changed. Ask again."), {
+          reason: "app_not_front",
+        });
       atApp = null;
     }
     const checkKeys = async () => {
@@ -2940,6 +2951,14 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       ) {
         if (relocated(index)) break;
         continue;
+      }
+      if (expected && !atApp()) {
+        await waitForProgram(atApp, {
+          signal,
+          delay,
+          check,
+          initialDelayMs: 0,
+        });
       }
       await verify();
       if (guard.unverified) break;
@@ -3688,7 +3707,7 @@ async function waylandCommand(event, input) {
     shortcuts.completed(step);
     finish(tr(step.action === "copy_region" ? "Screenshot copied" : "Done"));
   } catch (e) {
-    if (token === epoch) stop(e.message);
+    if (token === epoch) stop(e.message, e.reason);
   }
 }
 // Wait until the keys that started this are up and a window has the keyboard.
@@ -4028,6 +4047,7 @@ ipcMain.on("next", (event, act, updateRequest) => {
   );
 });
 async function run(input, command) {
+  lastStopReason = null;
   if (desktopCommand(input))
     return end("note", tr("Type computer commands in the bar."));
   if (windowOnly.active && !windowOnly.pin) {
@@ -4143,7 +4163,7 @@ async function run(input, command) {
       });
     }
   } catch (e) {
-    if (token === epoch) stop(e.message);
+    if (token === epoch) stop(e.message, e.reason);
   }
 }
 function windowFor(file, options) {
@@ -4354,6 +4374,10 @@ else
         version: app.getVersion(),
         isBusy: () => busy || voice || reviewing(),
         dispatch: (prompt) => {
+          if (bar && !bar.isDestroyed()) {
+            if (bar.isFocused()) bar.blur();
+            if (bar.isVisible()) bar.hide();
+          }
           rememberRequest(prompt);
           return run(prompt, request.number);
         },
