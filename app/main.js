@@ -132,6 +132,7 @@ const {
   pictureLag,
   wheelRest,
 } = require("./pointer");
+const { createBridge } = require("./bridge");
 const { createBrowser } = require("./browser");
 const {
   browserCommand,
@@ -249,6 +250,7 @@ const providerEnv = takeProviderEnvironment(process.env);
 const mac = process.platform === "darwin";
 const windows = process.platform === "win32";
 let bar,
+  bridge,
   overlay,
   presence,
   setup,
@@ -321,6 +323,7 @@ function end(kind, data) {
   });
   // The practice in setup moves on when a request has worked.
   setup?.ended(kind);
+  bridge?.notifyEnd(kind, data);
 }
 // Messages reach us translated. Keep the original to tell what went wrong.
 const originals = new Map();
@@ -1947,6 +1950,7 @@ function stop(message = "") {
     request = null;
     end("notice", unsure(tr, blocked, false));
   } else if (message) problem(message);
+  else bridge?.notifyStop();
 }
 function listeningTip() {
   return liveModels[provider()] || provider() === "minicpm"
@@ -4191,6 +4195,8 @@ function cleanup() {
   whisper?.close();
   onDevice?.close();
   setup?.close();
+  bridge?.close();
+  bridge = null;
 }
 if (
   !app.requestSingleInstanceLock({ waylandOnly }) ||
@@ -4343,6 +4349,18 @@ else
       });
     presence = new Presence({ state: presenceState, choose, tr });
     applyPresence();
+    if (!waylandOnly) {
+      bridge = createBridge({
+        version: app.getVersion(),
+        isBusy: () => busy || voice || reviewing(),
+        dispatch: (prompt) => {
+          rememberRequest(prompt);
+          return run(prompt, request.number);
+        },
+        stop: () => stop(),
+      });
+      bridge.start().catch(() => {});
+    }
     if (!waylandOnly) updates.schedule(config.automaticUpdates);
     // macOS activates the app on its first launch. That must not reveal a
     // login start; a later Dock click still opens the bar.
