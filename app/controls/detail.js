@@ -38,7 +38,8 @@ function bindScreen(
   const reviews = reviewCount();
   const ensureDisplay = (current) => {
     current();
-    if (displayKey(shared()) !== key) throw Error(changed);
+    if (displayKey(shared()) !== key)
+      throw Object.assign(Error(changed), { reason: "detail_display_changed" });
   };
   const bound = guard.bind(frame, (steps, current) => {
     const check = () => ensureDisplay(current);
@@ -50,17 +51,24 @@ function bindScreen(
   const read = guard.bind(frame, async (_, current, box) => {
     const check = () => {
       ensureDisplay(current);
-      if (reviewing() || reviewCount() !== reviews) throw Error(changed);
+      if (reviewing() || reviewCount() !== reviews)
+        throw Object.assign(Error(changed), {
+          reason: "detail_review_changed",
+        });
     };
     check();
     if (!validRegion(box)) throw Error("Invalid region");
     const hands = guard.hands();
     const shot = await media("zoom", box);
     check();
-    if (!shot?.image) throw Error(changed);
+    if (!shot?.image)
+      throw Object.assign(Error(changed), { reason: "detail_no_image" });
     // Something else is there now. The AI decides from the whole screen again.
     if (!patchMatches(frame, shot.frame, { action: "wait" }, box))
-      throw Object.assign(Error(changed), { outdated: true });
+      throw Object.assign(Error(changed), {
+        outdated: true,
+        reason: "detail_zoom_outdated",
+      });
     guard.saw(shot.frame, hands);
     const { width, height } = display.bounds;
     return { ...shot, bounds: { width, height } };

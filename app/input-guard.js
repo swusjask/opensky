@@ -207,7 +207,9 @@ async function typeWindowsText(text, driver, check, delay, target) {
       target &&
       (await foreground(active, check, delay, { expected: target, passing }));
     if (!target || now !== target)
-      throw Error("Paused · The target changed. Ask again.");
+      throw Object.assign(Error("Paused · The target changed. Ask again."), {
+        reason: "input_guard_changed",
+      });
     await driver.type(character);
     await delay(15);
   }

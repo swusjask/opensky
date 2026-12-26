@@ -94,7 +94,8 @@ async function bringForward(
     await delay(60);
     signal.throwIfAborted();
     // Something else can come up with it, such as a question of that app.
-    if (under(point, own)?.id !== top.id) throw Error(changed);
+    if (under(point, own)?.id !== top.id)
+      throw Object.assign(Error(changed), { reason: "bring_forward_changed" });
     return true;
   } finally {
     window.close();

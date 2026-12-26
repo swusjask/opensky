@@ -1923,7 +1923,7 @@ function cancel({ keepWarm = true } = {}) {
   if (!numbers.active) clearOverlay();
 }
 function stop(message = "", reason = null) {
-  lastStopReason = reason || null;
+  if (reason) lastStopReason = reason;
   const blocked = message && guard.blocked && guard.reason;
   windowOnly.clear();
   candidate = undefined;
@@ -1972,6 +1972,7 @@ function finish(message, kind = "done") {
       lesson || request === null || (!request && voice) || ranHere(request);
     if (here) request = null;
     else if (request) request.inspect = true;
+    if (guard.lost && !here) lastStopReason = "guard_lost";
     message =
       guard.lost && !here
         ? paused(tr("Paused · The target changed. Ask again."))
@@ -2495,7 +2496,10 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
       const again = ai && token === epoch && !reviewing();
       const ran = steps.slice(0, progress.index);
       const said = again && (await guard.lookAgain(error, ran));
-      if (!said || token !== epoch) throw error;
+      if (!said || token !== epoch) {
+        if (error?.reason) lastStopReason = error.reason;
+        throw error;
+      }
       // What it learned about the steps before still counts.
       return [progress.result, said].filter(Boolean).join(" ");
     }
@@ -2779,13 +2783,16 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
       atApp = null;
     }
     const checkKeys = async () => {
-      const changed = "Paused · The target changed. Ask again.";
+      const changed = (reason) =>
+        Object.assign(Error("Paused · The target changed. Ask again."), {
+          reason,
+        });
       if (
         target &&
         process.platform !== "win32" &&
         (await keyboardTarget(signal, check, target)) !== target
       )
-        throw Error(changed);
+        throw changed("check_keys_window_changed");
       await stays?.();
       // A focus lookup can itself await a helper. Check takeover again.
       await check();
@@ -2798,7 +2805,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
         process.platform === "win32" &&
         (await inFront(both, target)) !== target
       )
-        throw Error(changed);
+        throw changed("check_keys_win_front_changed");
       await stays?.();
       checkCapture?.();
     };
@@ -3340,8 +3347,8 @@ function connect() {
     controlRefs: namesShared(),
     observe: (frame, share = true) =>
       guard.observe(frame, share && namesShared()),
-    bind: (frame) =>
-      bindScreen(frame, {
+    bind: (frame) => {
+      const bound = bindScreen(frame, {
         display: left.pictures.includes(frame) ? left.display : shared(),
         guard,
         act,
@@ -3350,7 +3357,34 @@ function connect() {
         reviewCount,
         media,
         patchMatches,
-      }),
+      });
+      const wrapped = async (...args) => {
+        try {
+          return await bound(...args);
+        } catch (error) {
+          if (error?.reason) lastStopReason = error.reason;
+          throw error;
+        }
+      };
+      wrapped.forComparison = (...args) => {
+        try {
+          return bound.forComparison(...args);
+        } catch (error) {
+          if (error?.reason) lastStopReason = error.reason;
+          throw error;
+        }
+      };
+      wrapped.unsent = bound.unsent;
+      wrapped.zoom = async (...args) => {
+        try {
+          return await bound.zoom(...args);
+        } catch (error) {
+          if (error?.reason) lastStopReason = error.reason;
+          throw error;
+        }
+      };
+      return wrapped;
+    },
     zoom: async (box, _frame, bound) => {
       const token = epoch;
       const hiding = hideThinkingBar();
@@ -3384,7 +3418,10 @@ function connect() {
       if (message.startsWith("Paused · ")) return stop(message);
       // It ended without a word although a step is still missing.
       if (guard.unfinished && /^done[.!]?$/i.test(message))
-        return stop("Paused · The target changed. Ask again.");
+        return stop(
+          "Paused · The target changed. Ask again.",
+          "guard_unfinished",
+        );
       // After doing something, a few words are enough. An answer stays open.
       const end = () =>
         finish(
@@ -3746,7 +3783,9 @@ async function waitKeys(lifted, { signal, window, releasing, ...options }) {
       throw Error("Paused · You took control");
   }, window);
   if (!now || (window && now !== window))
-    throw Error("Paused · The target changed. Ask again.");
+    throw Object.assign(Error("Paused · The target changed. Ask again."), {
+      reason: "wait_keys_window_changed",
+    });
 }
 // These commands are typed directly into the bar. They never enter the
 // model conversation, workflow files, or the bar's retry path.

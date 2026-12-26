@@ -167,7 +167,9 @@ class View {
     if (!current()) return;
     this.#run = client.bind ? client.bind(frame) : (steps) => client.act(steps);
     if (typeof this.#run !== "function")
-      throw Error("Paused · The target changed. Ask again.");
+      throw Object.assign(Error("Paused · The target changed. Ask again."), {
+        reason: "zoom_no_bind",
+      });
     if (!box && client.zoom) this.#source = frame;
     const prompt = box
       ? detailPrompt
@@ -226,7 +228,9 @@ class View {
     const run = this.#run;
     this.#run = this.#source = null;
     if (typeof run !== "function")
-      throw Error("Paused · The target changed. Ask again.");
+      throw Object.assign(Error("Paused · The target changed. Ask again."), {
+        reason: "zoom_act_no_bind",
+      });
     this.#last = run;
     return run(steps);
   }

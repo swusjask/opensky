@@ -319,4 +319,28 @@ test("Guard recovers from untouched AX mismatch via lookAgain but stops on appro
   assert.equal(err3.reason, "ax_mismatch");
   assert.equal(err3.redrawn, undefined);
   assert.equal(await guard.lookAgain(err3, []), null);
+
+  // Untouched focus-frame shift in recheck produces redrawn with recheck_focus_changed and recovers.
+  guard.answered = false;
+  guard.looks = 0;
+  const shifted = {
+    ...focusedWindow,
+    frame: { x: 0, y: 0, w: 980, h: 1000 },
+  };
+  const err4 = await guard
+    .recheck({ frame: "frame-1", focus: shifted }, step)
+    .catch((e) => e);
+  assert.equal(err4.reason, "recheck_focus_changed");
+  assert.ok(err4.redrawn);
+  assert.match(
+    await guard.lookAgain(err4, []),
+    /screen changed before the next step/i,
+  );
+
+  // Every stale() call in app/controls/guard.js must pass a non-empty reason tag.
+  const guardSource = fs.readFileSync(
+    path.join(__dirname, "../app/controls/guard.js"),
+    "utf8",
+  );
+  assert.equal(/\bstale\(\s*\)/.test(guardSource), false);
 });

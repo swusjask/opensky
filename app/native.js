@@ -344,7 +344,10 @@ function windows() {
     heldKeys: () => [...windowsKeys(held)],
     cursorPixels() {
       const p = Buffer.alloc(8);
-      if (!getCursor(p)) throw Error("Paused · The target changed. Ask again.");
+      if (!getCursor(p))
+        throw Object.assign(Error("Paused · The target changed. Ask again."), {
+          reason: "native_cursor_failed",
+        });
       return { x: p.readInt32LE(0), y: p.readInt32LE(4) };
     },
     // Electron rounds the size to whole DIPs. Use that estimate only to
@@ -428,7 +431,10 @@ function windows() {
     pin({ x, y }) {
       const area = Buffer.alloc(16);
       [x, y, x + 1, y + 1].forEach((v, i) => area.writeInt32LE(v, i * 4));
-      if (!clip(area)) throw Error("Paused · The target changed. Ask again.");
+      if (!clip(area))
+        throw Object.assign(Error("Paused · The target changed. Ask again."), {
+          reason: "native_clip_failed",
+        });
       pinned = true;
     },
     unpin() {
@@ -448,7 +454,12 @@ function windows() {
       if (pinned) {
         const at = this.cursorPixels();
         if (at.x !== p.x || at.y !== p.y)
-          throw Error("Paused · The target changed. Ask again.");
+          throw Object.assign(
+            Error("Paused · The target changed. Ask again."),
+            {
+              reason: "native_click_changed",
+            },
+          );
       }
       const size = events.length / 40;
       if (send(size, events, 40) !== size) throw Error(blocked);
