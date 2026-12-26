@@ -210,7 +210,7 @@ function mockMacLib(tree, { pid = 4242, acceptManualAX = true } = {}) {
 
 test("mac adapter wakes Electron AX flags, promotes child labels, and uses higher Electron caps", () => {
   const buttons = [];
-  // Unnamed Electron button with child AXStaticText "Fajr Friends"
+  // Unnamed Electron button with child AXStaticText "Fada's Friends"
   buttons.push({
     AXRole: "AXButton",
     AXEnabled: true,
@@ -221,7 +221,7 @@ test("mac adapter wakes Electron AX flags, promotes child labels, and uses highe
       {
         AXRole: "AXStaticText",
         AXHidden: false,
-        AXValue: "Fajr Friends",
+        AXValue: "Fada's Friends",
       },
     ],
   });
@@ -271,7 +271,7 @@ test("mac adapter wakes Electron AX flags, promotes child labels, and uses highe
     ["AXManualAccessibility", "AXEnhancedUserInterface"],
   );
   // Child text promoted to unnamed button; secret child text redacted.
-  assert.ok(snap.controls.some((c) => c.name === "Fajr Friends"));
+  assert.ok(snap.controls.some((c) => c.name === "Fada's Friends"));
   assert.equal(
     snap.controls.some((c) => c.name.includes("sk-live")),
     false,
@@ -294,14 +294,14 @@ test("hints disambiguates duplicate controls with nearby sibling context without
     target: { window: "w1", control: { id } },
   });
   const items = [
-    mk("1", "listitem", "Fajr Friends", 100, 100),
+    mk("1", "listitem", "Fada's Friends", 100, 100),
     mk("2", "button", "Mute", 300, 100),
     mk("3", "listitem", "SWE Maxing", 100, 200),
     mk("4", "button", "Mute", 300, 200),
   ];
   const refs = new Map();
   const output = hints(items, refs);
-  assert.match(output, /"Mute \(Fajr Friends\)"/);
+  assert.match(output, /"Mute \(Fada's Friends\)"/);
   assert.match(output, /"Mute \(SWE Maxing\)"/);
   // Original item names remain untouched for local matching.
   assert.equal(items[1].name, "Mute");

@@ -1157,15 +1157,15 @@ class Guard {
   async lookAgain(error, ran = []) {
     const { signal, capture, observation } = this;
     const { step, area, lively, pressed } = error?.redrawn ?? {};
-    if (
-      !step ||
-      !observation ||
-      this.looks >= 2 ||
-      // Someone allowed exactly what they saw.
-      this.answered ||
-      this.scope?.active
-    )
+    if (!step || !observation || this.scope?.active) return null;
+    if (this.answered) {
+      error.reason = "approval_target_changed";
       return null;
+    }
+    if (this.looks >= 2) {
+      error.reason = "unsettled_redraw_limit";
+      return null;
+    }
     signal.throwIfAborted();
     const seen = await observation.focus;
     // After a key of theirs, the AI has to click the box again. That's fine as
@@ -1177,24 +1177,42 @@ class Guard {
       return this.pressed(this.placed.at);
     };
     // The first answer can take a while on X11. That's no time for the screen.
-    if (!(await stayed())) return null;
+    if (!(await stayed())) {
+      error.reason = "user_window_changed";
+      return null;
+    }
     signal.throwIfAborted();
     const until = performance.now() + 1200;
     // Nothing moved if only the click is missing, and a game never gets calm.
     let calm = lively || (this.unplaced && keys(step));
     let frame = !calm && (await this.read());
     for (let i = 0; !calm; i++) {
-      if (i > 10 || performance.now() >= until) return null;
+      if (i > 10 || performance.now() >= until) {
+        // Typing into a never-still surface must pause. For an untouched,
+        // unapproved click on a lively Electron UI (e.g. Discord), allow a
+        // bounded re-observation instead of hard-pausing (nothing was sent).
+        if (keys(step)) {
+          error.reason = "unsettled_redraw";
+          return null;
+        }
+        break;
+      }
       await this.delay(100);
       signal.throwIfAborted();
       const last = frame;
       frame = await this.read();
       signal.throwIfAborted();
-      if (!(await stayed())) return null;
+      if (!(await stayed())) {
+        error.reason = "user_window_changed";
+        return null;
+      }
       calm = this.patchMatches(last, frame, step, area);
     }
     // Once more, because they can do something at any time.
-    if (!(await stayed())) return null;
+    if (!(await stayed())) {
+      error.reason = "user_window_changed";
+      return null;
+    }
     signal.throwIfAborted();
     this.looks++;
     if (keys(step)) this.held = kindOf(step);

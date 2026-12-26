@@ -367,7 +367,7 @@ test("bridge wait:true returns structured 504 JSON with diagnostics even when di
   try {
     const reqPromise = request(port, "POST", "/run", {
       token: "hang-token",
-      body: { prompt: "open Discord and click Fajr Friends", wait: true },
+      body: { prompt: "open Discord and click Fada's Friends", wait: true },
     });
     await new Promise((r) => setTimeout(r, 20));
     bridge.notifyStatus("Looking at your screen");
@@ -387,4 +387,80 @@ test("bridge wait:true returns structured 504 JSON with diagnostics even when di
   } finally {
     await bridge.close();
   }
+});
+
+test("Guard lookAgain recovers untouched click on never-calm Electron redraw up to bound and tags unsettled_redraw_limit", async () => {
+  let focusedWindow = {
+    window: "discord:1",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+    clicks: 0,
+    strokes: 0,
+  };
+  let frameSeq = 0;
+  const guard = new Guard({
+    bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    access: {
+      run: async (method) => (method === "focus" ? focusedWindow : null),
+      focus: async () => focusedWindow,
+      close: () => {},
+    },
+    read: async () => `frame-${++frameSeq}`,
+    approve: async () => ({ clicks: 0, strokes: 0 }),
+    // Simulate a live Electron surface (Discord) whose patch keeps animating.
+    patchMatches: () => false,
+    delay: async () => {},
+    reviewMode: () => "never",
+    clicks: () => 0,
+    strokes: () => 0,
+  });
+
+  const click = { action: "click", x: 100, y: 200 };
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+
+  // Up to 2 bounded re-observations succeed when the user did not interfere.
+  for (let i = 0; i < 2; i++) {
+    const err = await guard.before(click, async () => {}).catch((e) => e);
+    assert.equal(err.reason, "before_patch_mismatch");
+    const recovered = await guard.lookAgain(err, []);
+    assert.match(recovered, /screen changed before the next step/i);
+    guard.skipped = false;
+  }
+
+  // The 3rd consecutive unsettled redraw stops with unsettled_redraw_limit.
+  const errLimit = await guard.before(click, async () => {}).catch((e) => e);
+  assert.equal(await guard.lookAgain(errLimit, []), null);
+  assert.equal(errLimit.reason, "unsettled_redraw_limit");
+
+  // Typing on a never-calm surface still stops with unsettled_redraw.
+  guard.looks = 0;
+  guard.unplaced = false;
+  focusedWindow = {
+    ...focusedWindow,
+    field: { id: "f1", x: 10, y: 10, width: 100, height: 30 },
+  };
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+  const typeErr = Object.assign(
+    Error("Paused · The target changed. Ask again."),
+    {
+      redrawn: {
+        step: { action: "type", text: "hi" },
+        area: null,
+        lively: false,
+        pressed: false,
+      },
+      reason: "before_patch_mismatch",
+    },
+  );
+  assert.equal(await guard.lookAgain(typeErr, []), null);
+  assert.equal(typeErr.reason, "unsettled_redraw");
 });
