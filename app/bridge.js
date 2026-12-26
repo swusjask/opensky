@@ -140,10 +140,11 @@ function sanitizeStep(step) {
   return out;
 }
 
-function formatOutcome(kind, data, reason, diag) {
+function formatOutcome(kind, data, reason, diag, detail) {
   const ok = kind === "done" || kind === "reply" || kind === "note";
   const extra = {
     ...(reason ? { reason } : {}),
+    ...(!ok && detail ? { detail } : {}),
     ...(!ok && diag ? diag : {}),
   };
   if (typeof data === "string") {
@@ -266,10 +267,10 @@ function createBridge({
     }
   }
 
-  function notifyEnd(kind, data, reason) {
+  function notifyEnd(kind, data, reason, detail) {
     settlePending(
       200,
-      formatOutcome(kind, data, reason, pendingWait ? diag() : null),
+      formatOutcome(kind, data, reason, pendingWait ? diag() : null, detail),
     );
   }
 

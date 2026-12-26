@@ -467,6 +467,7 @@ class Guard {
   async focused() {
     const bounds = this.access.focus && this.bounds();
     const hands = this.hands();
+    const appId = this.front()?.id || null;
     const at =
       (bounds && (await this.access.focus())) ?? (await this.windowAt?.());
     // Hyprland measures a window on its own display.
@@ -476,6 +477,7 @@ class Guard {
     return {
       window,
       source,
+      appId,
       ...hands,
       frame: place(at.frame, screen),
       field: field && { id: field.id, ...place(field, screen) },
@@ -1179,6 +1181,7 @@ class Guard {
     // The first answer can take a while on X11. That's no time for the screen.
     if (!(await stayed())) {
       error.reason = "user_window_changed";
+      if (this.lastFocusDiff) error.detail = this.lastFocusDiff;
       return null;
     }
     signal.throwIfAborted();
@@ -1204,6 +1207,7 @@ class Guard {
       signal.throwIfAborted();
       if (!(await stayed())) {
         error.reason = "user_window_changed";
+        if (this.lastFocusDiff) error.detail = this.lastFocusDiff;
         return null;
       }
       calm = this.patchMatches(last, frame, step, area);
@@ -1211,6 +1215,7 @@ class Guard {
     // Once more, because they can do something at any time.
     if (!(await stayed())) {
       error.reason = "user_window_changed";
+      if (this.lastFocusDiff) error.detail = this.lastFocusDiff;
       return null;
     }
     signal.throwIfAborted();
@@ -1250,9 +1255,65 @@ class Guard {
   // far as the system says. They may click elsewhere in the same window while
   // Opensky clicks, but text could follow them into another chat.
   async stayed(step, seen, since) {
-    const now = await this.focused();
-    if (!seen || !now) return this.untouched(since ?? -Infinity);
-    if (!sameWindow(seen, now)) return false;
+    this.lastFocusDiff = null;
+    let now = await this.focused();
+    const hands = now ?? this.hands();
+    const currentApp = now?.appId ?? this.front()?.id ?? null;
+    const sameApp = Boolean(
+      seen?.appId && currentApp && seen.appId === currentApp,
+    );
+    const noUserInput =
+      seen?.clicks != null &&
+      seen?.strokes != null &&
+      hands?.clicks != null &&
+      hands?.strokes != null &&
+      hands.clicks === seen.clicks &&
+      hands.strokes === seen.strokes;
+    if (!seen || !now) {
+      // On macOS, a busy Electron app (e.g. Discord) or brief overlay can return
+      // null from AX focus once while the user never touched mouse or keyboard.
+      if (!keys(step) && sameApp && noUserInput) return true;
+      const ok = await this.untouched(since ?? -Infinity);
+      if (!ok) {
+        this.lastFocusDiff = {
+          beforeApp: seen?.appId ?? null,
+          afterApp: currentApp,
+          beforeWindow: seen?.window ?? null,
+          afterWindow: now?.window ?? null,
+          clicksDelta:
+            seen?.clicks != null && hands?.clicks != null
+              ? hands.clicks - seen.clicks
+              : null,
+          strokesDelta:
+            seen?.strokes != null && hands?.strokes != null
+              ? hands.strokes - seen.strokes
+              : null,
+        };
+      }
+      return ok;
+    }
+    if (!sameWindow(seen, now)) {
+      // On macOS (reverse-DNS bundle ID), a same-app window/sheet/popout change
+      // (e.g. Discord Quick Switcher or tooltip) with zero user clicks or
+      // keystrokes is not a user window switch on a click.
+      if (!keys(step) && sameApp && seen.appId.includes(".") && noUserInput)
+        return true;
+      this.lastFocusDiff = {
+        beforeApp: seen.appId ?? null,
+        afterApp: now.appId ?? null,
+        beforeWindow: seen.window ?? null,
+        afterWindow: now.window ?? null,
+        clicksDelta:
+          seen.clicks != null && now.clicks != null
+            ? now.clicks - seen.clicks
+            : null,
+        strokesDelta:
+          seen.strokes != null && now.strokes != null
+            ? now.strokes - seen.strokes
+            : null,
+      };
+      return false;
+    }
     if (!keys(step)) return true;
     if (keyArea(seen, now) === false) return false;
     if ([seen, now].some((at) => at.clicks == null || at.strokes == null))

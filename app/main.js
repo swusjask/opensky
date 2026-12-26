@@ -253,6 +253,7 @@ const windows = process.platform === "win32";
 let bar,
   bridge,
   lastStopReason = null,
+  lastStopDetail = null,
   overlay,
   presence,
   setup,
@@ -326,8 +327,9 @@ function end(kind, data) {
   });
   // The practice in setup moves on when a request has worked.
   setup?.ended(kind);
-  bridge?.notifyEnd(kind, data, lastStopReason);
+  bridge?.notifyEnd(kind, data, lastStopReason, lastStopDetail);
   lastStopReason = null;
+  lastStopDetail = null;
 }
 // Messages reach us translated. Keep the original to tell what went wrong.
 const originals = new Map();
@@ -2503,6 +2505,7 @@ async function runBatch(steps, localOnly, resolveStep, checkCapture) {
       const said = again && (await guard.lookAgain(error, ran));
       if (!said || token !== epoch) {
         if (error?.reason) lastStopReason = error.reason;
+        if (error?.detail) lastStopDetail = error.detail;
         throw error;
       }
       // What it learned about the steps before still counts.
@@ -4093,6 +4096,7 @@ ipcMain.on("next", (event, act, updateRequest) => {
 });
 async function run(input, command) {
   lastStopReason = null;
+  lastStopDetail = null;
   if (desktopCommand(input))
     return end("note", tr("Type computer commands in the bar."));
   if (windowOnly.active && !windowOnly.pin) {

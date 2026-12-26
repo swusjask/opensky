@@ -464,3 +464,123 @@ test("Guard lookAgain recovers untouched click on never-calm Electron redraw up 
   assert.equal(await guard.lookAgain(typeErr, []), null);
   assert.equal(typeErr.reason, "unsettled_redraw");
 });
+
+test("Guard stayed allows untouched same-app/null focus blips on click, but stops with detail on app switch or user input", async () => {
+  let activeApp = { id: "com.hnc.Discord", name: "Discord" };
+  let activeFocus = {
+    window: "discord:main",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  let clicks = 0;
+  let strokes = 0;
+  const guard = new Guard({
+    bounds: () => ({ x: 0, y: 0, width: 1000, height: 1000 }),
+    front: () => activeApp,
+    access: {
+      run: async (method) => (method === "focus" ? activeFocus : null),
+      focus: async () => activeFocus,
+      close: () => {},
+    },
+    read: async () => "frame-1",
+    approve: async () => ({ clicks: 0, strokes: 0 }),
+    patchMatches: () => true,
+    delay: async () => {},
+    reviewMode: () => "never",
+    clicks: () => clicks,
+    strokes: () => strokes,
+  });
+
+  const click = { action: "click", x: 81, y: 305 };
+  const makeErr = () =>
+    Object.assign(Error("Paused · The target changed. Ask again."), {
+      redrawn: { step: click, area: null, lively: false, pressed: false },
+      reason: "before_patch_mismatch",
+    });
+
+  // 1. Same-app window change (e.g. Discord Quick Switcher / popout) with 0 user input recovers.
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+  await guard.observation.focus;
+  activeFocus = {
+    window: "discord:popout",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  assert.match(
+    await guard.lookAgain(makeErr(), []),
+    /screen changed before the next step/i,
+  );
+
+  // 2. Transient AX focus null blip while Discord stays frontmost with 0 user input recovers.
+  guard.looks = 0;
+  activeFocus = {
+    window: "discord:main",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+  await guard.observation.focus;
+  activeFocus = null;
+  assert.match(
+    await guard.lookAgain(makeErr(), []),
+    /screen changed before the next step/i,
+  );
+
+  // 3. Genuine user switch to another app stops with user_window_changed and before/after detail.
+  guard.looks = 0;
+  activeFocus = {
+    window: "discord:main",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+  await guard.observation.focus;
+  activeApp = { id: "com.apple.Safari", name: "Safari" };
+  activeFocus = { window: "safari:1", frame: { x: 0, y: 0, w: 1000, h: 1000 } };
+  const switchErr = makeErr();
+  assert.equal(await guard.lookAgain(switchErr, []), null);
+  assert.equal(switchErr.reason, "user_window_changed");
+  assert.deepEqual(switchErr.detail, {
+    beforeApp: "com.hnc.Discord",
+    afterApp: "com.apple.Safari",
+    beforeWindow: "discord:main",
+    afterWindow: "safari:1",
+    clicksDelta: 0,
+    strokesDelta: 0,
+  });
+
+  // 4. Genuine user click inside same app stops with user_window_changed and clicksDelta = 1.
+  guard.looks = 0;
+  activeApp = { id: "com.hnc.Discord", name: "Discord" };
+  activeFocus = {
+    window: "discord:main",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  guard.observation = {
+    frame: "frame-0",
+    map: null,
+    focus: guard.focused(),
+    at: 0,
+  };
+  await guard.observation.focus;
+  clicks = 1;
+  activeFocus = {
+    window: "discord:other",
+    frame: { x: 0, y: 0, w: 1000, h: 1000 },
+  };
+  const inputErr = makeErr();
+  assert.equal(await guard.lookAgain(inputErr, []), null);
+  assert.equal(inputErr.reason, "user_window_changed");
+  assert.equal(inputErr.detail.clicksDelta, 1);
+});
