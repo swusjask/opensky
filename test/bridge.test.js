@@ -344,3 +344,47 @@ test("Guard recovers from untouched AX mismatch via lookAgain but stops on appro
   );
   assert.equal(/\bstale\(\s*\)/.test(guardSource), false);
 });
+
+test("bridge wait:true returns structured 504 JSON with diagnostics even when dispatch hangs forever", async () => {
+  let busy = false;
+  let stopCalled = 0;
+  const bridge = createBridge({
+    version: "0.9.17-test",
+    port: 0,
+    waitTimeoutMs: 120,
+    env: { OPENSKY_BRIDGE_TOKEN: "hang-token" },
+    isBusy: () => busy,
+    dispatch: () => {
+      busy = true;
+      return new Promise(() => {}); // Never resolves (simulates stalled provider)
+    },
+    stop: () => {
+      stopCalled += 1;
+      busy = false;
+    },
+  });
+  const port = await bridge.start();
+  try {
+    const reqPromise = request(port, "POST", "/run", {
+      token: "hang-token",
+      body: { prompt: "open Discord and click Fajr Friends", wait: true },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    bridge.notifyStatus("Looking at your screen");
+    bridge.notifyStep({ action: "press", text: "primary+k" });
+    bridge.notifyStep({ action: "type", text: "secret-should-not-leak" });
+
+    const res = await reqPromise;
+    assert.equal(res.status, 504);
+    assert.equal(res.json.ok, false);
+    assert.equal(res.json.kind, "timeout");
+    assert.equal(res.json.reason, "bridge_timeout");
+    assert.equal(res.json.lastStatus, "Looking at your screen");
+    assert.equal(res.json.stepCount, 2);
+    // Typed text must never leak into diagnostics.
+    assert.deepEqual(res.json.lastStep, { action: "type" });
+    assert.equal(stopCalled, 1);
+  } finally {
+    await bridge.close();
+  }
+});

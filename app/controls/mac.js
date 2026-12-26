@@ -11,7 +11,10 @@ const roles = new Map([
   ["AXTabButton", "tab"],
   ["AXRadioButton", "radio"],
   ["AXMenuItem", "menuitem"],
+  ["AXMenuButton", "button"],
+  ["AXPopUpButton", "button"],
   ["AXSwitch", "switch"],
+  ["AXListItem", "listitem"],
 ]);
 const containers = new Set([
   "AXGroup",
@@ -67,6 +70,20 @@ function createAdapter(lib) {
   );
   const actions = bind("int AXUIElementCopyActionNames(void *, _Out_ void **)");
   const perform = bind("int AXUIElementPerformAction(void *, void *)");
+  let setAttr = null;
+  let cfTrue = null;
+  try {
+    setAttr = bind("int AXUIElementSetAttributeValue(void *, void *, void *)");
+    if (typeof lib.symbol === "function") {
+      const sym = lib.symbol("kCFBooleanTrue", "void *");
+      cfTrue =
+        typeof lib.decode === "function"
+          ? lib.decode(sym, "void *")
+          : require("koffi").decode(sym, "void *");
+    }
+  } catch {}
+  const woken = new Set();
+  const electronPids = new Set();
   const unbox = bind("bool AXValueGetValue(void *, uint32_t, void *)");
   const retain = bind("void *CFRetain(void *)");
   const release = bind("void CFRelease(void *)");
@@ -180,16 +197,26 @@ function createAdapter(lib) {
   function run(
     target,
     press,
-    { signal, at: anchor, owner: above, named = false } = {},
+    { signal, at: anchor, owner: above, named = false, electron = false } = {},
   ) {
     const asking = target === "focus";
     const reading = target === null;
     const fail = reading || asking ? null : false;
     const previousSnapshot = saved;
-    const deadline = performance.now() + (reading ? 160 : 240);
+    let isElectron = Boolean(electron);
+    let extendedDeadline = false;
+    let deadline =
+      performance.now() + (reading ? (isElectron ? 360 : 160) : 240);
     const owned = [],
       keys = new Map();
     busy = false;
+    function upgradeElectron() {
+      isElectron = true;
+      if (reading && !extendedDeadline) {
+        extendedDeadline = true;
+        deadline += 200;
+      }
+    }
     function check() {
       if (signal?.aborted) throw Error("AX cancelled");
       busy ||= performance.now() >= deadline;
@@ -287,6 +314,19 @@ function createAdapter(lib) {
       const active = focus();
       if (!active) return fail;
       const { app, win, owner, rect } = active;
+      if (reading && setAttr && cfTrue && !woken.has(owner)) {
+        if (woken.size >= 32) woken.clear();
+        woken.add(owner);
+        try {
+          const manual = setAttr(app, key("AXManualAccessibility"), cfTrue);
+          const enhanced = setAttr(app, key("AXEnhancedUserInterface"), cfTrue);
+          if (manual === 0 || enhanced === 0) {
+            if (electronPids.size >= 32) electronPids.clear();
+            electronPids.add(owner);
+          }
+        } catch {}
+      }
+      if (electronPids.has(owner)) upgradeElectron();
       const current = saved && saved.owner === owner && equal(saved.win, win);
       function stillFocused() {
         const latest = focus();
@@ -335,6 +375,42 @@ function createAdapter(lib) {
         );
       }
 
+      function childLabel(root) {
+        const parts = [];
+        const stack = [[root, 0]];
+        let visited = 0;
+        while (stack.length && parts.length < 2 && visited < 12) {
+          const [node, depth] = stack.shift();
+          const list =
+            copy(children, node, key("AXVisibleChildren"), 0, 8) ||
+            copy(children, node, key("AXChildren"), 0, 8);
+          if (!list || type(list) !== arrayType) continue;
+          const total = Math.min(8, count(list));
+          for (let i = 0; i < total && parts.length < 2 && visited < 12; i++) {
+            const child = at(list, i);
+            visited++;
+            if (pid(child) !== owner || timeout(child, 0.02)) continue;
+            const [cRole, cHidden, cTitle, cDesc, cVal] = read(
+              child,
+              "AXRole",
+              "AXHidden",
+              "AXTitle",
+              "AXDescription",
+              "AXValue",
+            );
+            if (flag(cHidden)) continue;
+            const roleName = string(cRole);
+            if (roleName === "AXStaticText") {
+              const text = string(cTitle) || string(cDesc) || string(cVal);
+              if (text && !parts.includes(text)) parts.push(text);
+            } else if (roleName === "AXGroup" && depth < 1) {
+              stack.push([child, depth + 1]);
+            }
+          }
+        }
+        return parts.join(" ");
+      }
+
       function inspect(el, enqueue) {
         const processId = pid(el);
         if (processId && processId !== owner) return null;
@@ -357,6 +433,10 @@ function createAdapter(lib) {
           subrole === "AXSecureTextField"
         )
           return null;
+        if (role === "AXWebArea") {
+          electronPids.add(owner);
+          upgradeElectron();
+        }
         if (containers.has(role)) {
           enqueue?.(el);
           return null;
@@ -384,9 +464,12 @@ function createAdapter(lib) {
           box.y + box.height > rect.y + rect.height
         )
           return null;
-        const name = cleanName(
-          string(title) || string(description) || windowButtons.get(subrole),
-        );
+        const rawName =
+          string(title) ||
+          string(description) ||
+          windowButtons.get(subrole) ||
+          childLabel(el);
+        const name = cleanName(rawName);
         if (!name) return null;
         // Something else of this app can be in front of it.
         if (!hitControl(el, box.x + box.width / 2, box.y + box.height / 2))
@@ -462,10 +545,10 @@ function createAdapter(lib) {
       const queue = [],
         items = [];
       function enqueue(el) {
-        const room = 256 - queue.length;
-        if (!room && !named) return;
+        const nodeLimit = isElectron ? 768 : 256;
+        const room = nodeLimit - queue.length;
+        if (room <= 0 && !named) return;
         // Ask for one extra reference to tell a full list from a cut one.
-        // Only the first 256 nodes can ever be inspected.
         const list =
           copy(children, el, key("AXVisibleChildren"), 0, room + 1) ||
           copy(children, el, key("AXChildren"), 0, room + 1);
@@ -477,8 +560,9 @@ function createAdapter(lib) {
       enqueue(win);
       for (const el of queue) {
         if (named && truncated) break;
+        const itemLimit = isElectron ? 128 : 64;
         if (
-          (!named && items.length >= 64) ||
+          (!named && items.length >= itemLimit) ||
           performance.now() > deadline - 30
         ) {
           truncated = true;

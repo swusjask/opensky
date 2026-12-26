@@ -124,9 +124,28 @@ function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   });
 }
 
-function formatOutcome(kind, data, reason) {
+function sanitizeStep(step) {
+  if (!step || typeof step !== "object") return null;
+  const out = { action: String(step.action || "") };
+  if (Number.isFinite(step.x) && Number.isFinite(step.y)) {
+    out.x = step.x;
+    out.y = step.y;
+  }
+  if (
+    (out.action === "open" || out.action === "press") &&
+    typeof step.text === "string"
+  ) {
+    out.text = step.text.slice(0, 80);
+  }
+  return out;
+}
+
+function formatOutcome(kind, data, reason, diag) {
   const ok = kind === "done" || kind === "reply" || kind === "note";
-  const extra = reason ? { reason } : {};
+  const extra = {
+    ...(reason ? { reason } : {}),
+    ...(!ok && diag ? diag : {}),
+  };
   if (typeof data === "string") {
     return { ok, kind, text: data, ...extra };
   }
@@ -186,6 +205,8 @@ function createBridge({
       close: async () => {},
       notifyEnd: () => {},
       notifyStop: () => {},
+      notifyStatus: () => {},
+      notifyStep: () => {},
     };
   }
 
@@ -202,6 +223,26 @@ function createBridge({
   let server = null;
   let boundPort = null;
   let pendingWait = null;
+  let runStartedAt = 0;
+  let lastStatus = null;
+  let lastStep = null;
+  let stepCount = 0;
+
+  function resetDiag() {
+    runStartedAt = Date.now();
+    lastStatus = null;
+    lastStep = null;
+    stepCount = 0;
+  }
+
+  function diag() {
+    const out = {};
+    if (runStartedAt) out.elapsedMs = Math.max(0, Date.now() - runStartedAt);
+    if (lastStatus) out.lastStatus = lastStatus;
+    if (lastStep) out.lastStep = lastStep;
+    if (stepCount > 0) out.stepCount = stepCount;
+    return out;
+  }
 
   function settlePending(statusCode, payload) {
     const current = pendingWait;
@@ -211,8 +252,25 @@ function createBridge({
     current.resolve({ statusCode, payload });
   }
 
+  function notifyStatus(text) {
+    if (typeof text === "string" && text.trim()) {
+      lastStatus = text.trim().slice(0, 120);
+    }
+  }
+
+  function notifyStep(step) {
+    const clean = sanitizeStep(step);
+    if (clean) {
+      lastStep = clean;
+      stepCount += 1;
+    }
+  }
+
   function notifyEnd(kind, data, reason) {
-    settlePending(200, formatOutcome(kind, data, reason));
+    settlePending(
+      200,
+      formatOutcome(kind, data, reason, pendingWait ? diag() : null),
+    );
   }
 
   function notifyStop(reason = "Stopped") {
@@ -271,6 +329,7 @@ function createBridge({
       }
 
       const wait = body.wait === true;
+      resetDiag();
       if (!wait) {
         try {
           Promise.resolve(dispatch(prompt)).catch(() => {});
@@ -280,32 +339,66 @@ function createBridge({
         return sendJson(res, 202, { ok: true, accepted: true });
       }
 
+      const requestedTimeout = Number(body.timeoutMs);
+      const effectiveTimeoutMs =
+        Number.isFinite(requestedTimeout) && requestedTimeout > 0
+          ? Math.max(100, Math.min(requestedTimeout, waitTimeoutMs))
+          : waitTimeoutMs;
+
       const outcomePromise = new Promise((resolve) => {
         const timer = setTimeout(() => {
+          const snapshot = diag();
+          try {
+            stop();
+          } catch {}
           settlePending(504, {
             ok: false,
             kind: "timeout",
+            reason: "bridge_timeout",
             error: "Timed out waiting for run completion",
+            ...snapshot,
           });
-        }, waitTimeoutMs);
+        }, effectiveTimeoutMs);
         timer.unref?.();
         pendingWait = { resolve, timer };
       });
 
-      try {
-        await Promise.resolve(dispatch(prompt));
-      } catch (err) {
-        settlePending(500, { ok: false, kind: "error", error: err.message });
-      }
+      res.once("close", () => {
+        if (!res.writableEnded && pendingWait) {
+          settlePending(499, {
+            ok: false,
+            kind: "client_closed",
+            reason: "client_closed",
+          });
+        }
+      });
 
-      // If dispatch returned without starting a busy run and without calling notifyEnd/notifyStop.
-      if (pendingWait && !isBusy()) {
-        settlePending(200, {
-          ok: false,
-          kind: "not_started",
-          text: "Request did not start. Check AI provider configuration.",
-        });
-      }
+      // Fire dispatch without blocking outcomePromise so the hard timer
+      // ALWAYS resolves the HTTP response even if a provider call hangs.
+      Promise.resolve()
+        .then(() => dispatch(prompt))
+        .then(
+          () => {
+            if (pendingWait && !isBusy()) {
+              settlePending(200, {
+                ok: false,
+                kind: "not_started",
+                reason: "not_started",
+                text: "Request did not start. Check AI provider configuration.",
+                ...diag(),
+              });
+            }
+          },
+          (err) => {
+            settlePending(500, {
+              ok: false,
+              kind: "error",
+              reason: err?.reason || "dispatch_error",
+              error: err?.message || "Dispatch failed",
+              ...diag(),
+            });
+          },
+        );
 
       const { statusCode, payload } = await outcomePromise;
       return sendJson(res, statusCode, payload);
@@ -325,6 +418,10 @@ function createBridge({
           });
         });
       });
+      // Disable Node's default request timeout so our bounded waitTimeoutMs
+      // always returns a structured 504 JSON response instead of dropping the socket.
+      srv.requestTimeout = 0;
+      srv.headersTimeout = 30_000;
       srv.once("error", reject);
       srv.listen(listenPort, DEFAULT_HOST, () => {
         srv.removeListener("error", reject);
@@ -360,6 +457,8 @@ function createBridge({
     close,
     notifyEnd,
     notifyStop,
+    notifyStatus,
+    notifyStep,
   };
 }
 

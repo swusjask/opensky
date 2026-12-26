@@ -133,6 +133,7 @@ const {
   wheelRest,
 } = require("./pointer");
 const { createBridge, waitForProgram } = require("./bridge");
+const { macAppTarget } = require("./mac-apps");
 const { createBrowser } = require("./browser");
 const {
   browserCommand,
@@ -301,6 +302,7 @@ let doingNow = "";
 const status = (text) => {
   doingNow = text;
   ui("status", text);
+  bridge?.notifyStatus(text);
 };
 // Show how a request ended: “done”, “reply”, “paused”, “missed” or “notice”.
 function end(kind, data) {
@@ -2333,7 +2335,9 @@ async function openProgram(name) {
   }
   if (process.platform === "win32" && windowsApps.includes(name))
     return openWindowsApp(name);
-  const target = programs[name][mac ? 0 : 1];
+  const target =
+    programs[name]?.[mac ? 0 : 1] ?? (mac ? macAppTarget(name)?.name : null);
+  if (!target) throw Error("Could not open " + name + ".");
   if (mac) {
     await promisify(execFile)("/usr/bin/open", ["-a", target]);
     return target + ".app";
@@ -2377,7 +2381,8 @@ async function openLocal(name, signal) {
 // Whether opening this app brings back a window that's in front already. On
 // Windows, most apps open another one, and text has to wait for that.
 function alreadyThere(name) {
-  const target = programs[name]?.[mac ? 0 : 1];
+  const target =
+    programs[name]?.[mac ? 0 : 1] ?? (mac ? macAppTarget(name)?.name : null);
   const app = target && frontApp();
   if (!app) return false;
   if (mac) return app.file === target + ".app";
@@ -2746,6 +2751,7 @@ async function execute(steps, localOnly, resolveStep, checkCapture, progress) {
     )
       await check();
     status(doing(s));
+    bridge?.notifyStep(s);
     // Approval may move the pointer. Preserve the original destination for
     // model clicks that omitted a position. Explicit built-in commands keep
     // their existing behavior, including the local scroll shortcut.

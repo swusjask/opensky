@@ -1,6 +1,7 @@
 const { quickCommand, withoutTrailingPunctuation } = require("./languages");
 const { shortcut } = require("./shortcuts");
 const { windowsApps } = require("./windows-apps");
+const { getMacApps, macAppTarget } = require("./mac-apps");
 const folders = ["desktop", "downloads", "documents", "pictures", "videos"];
 const programs = {
   calendar: ["Calendar", "outlookcal:"],
@@ -23,6 +24,15 @@ const appNames = [...Object.keys(programs), ...folders];
 if (process.platform === "win32")
   for (const name of windowsApps)
     if (!appNames.includes(name)) appNames.push(name);
+if (process.platform === "darwin") {
+  let added = 0;
+  for (const key of getMacApps().keys()) {
+    if (!appNames.includes(key)) {
+      appNames.push(key);
+      if (++added >= 64) break;
+    }
+  }
+}
 // Names models often use for the same programs.
 const aliases = {
   safari: "browser",
@@ -192,7 +202,8 @@ function local(input, language, platform = process.platform) {
       (kind !== "app" && folders.includes(name)) ||
       (kind !== "folder" &&
         (Object.hasOwn(programs, name) ||
-          (platform === "win32" && windowsApps.includes(name))))
+          (platform === "win32" && windowsApps.includes(name)) ||
+          (platform === "darwin" && Boolean(macAppTarget(name)))))
     )
       return { action: "open", text: name };
   }
@@ -497,8 +508,10 @@ function validate(steps) {
       );
     if (a === "open") {
       const name = appName(s.text);
-      if (!appNames.includes(name))
-        throw new UnsupportedCommand("Unsupported app", openHint);
+      const allowed =
+        appNames.includes(name) ||
+        (process.platform === "darwin" && Boolean(macAppTarget(name)));
+      if (!allowed) throw new UnsupportedCommand("Unsupported app", openHint);
       s.text = name;
     }
     if (a === "press") {
